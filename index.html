@@ -2699,6 +2699,18 @@ render();
     ? `<a class="btn" href="${PAGES}" target="_blank" rel="noopener">Åbn nyeste version online</a>`
     : '<button type="button" data-act="reload">Genindlæs</button>';
 
+  // GitHub's API giver højst 60 opslag i timen pr. internetforbindelse uden login. Er grænsen nået (eller API'et nede),
+  // sammenlignes der direkte med den nyeste index.html på main, som ikke har samme grænse. Så mangler kun PR-nummer og dato.
+  async function fallback(status) {
+    const t = await fetch(RAW('main'), { cache: 'no-store' });
+    if (!t.ok) throw new Error('raw ' + t.status);
+    const doc = new DOMParser().parseFromString(await t.text(), 'text/html');
+    const why = status === 403 || status === 429 ? 'GitHub begrænser antallet af opslag fra din forbindelse lige nu, så seneste ændring kan ikke vises' : 'oplysninger om seneste ændring kunne ikke hentes';
+    if (fingerprint(doc, doc.documentElement.innerHTML) === mine) show('ok', `<span><b>Ajour</b> – du har den nyeste version (${why}).</span>`);
+    else show('old', `<span><b>Ikke ajour</b> – denne udgave svarer ikke til den nyeste på GitHub.` +
+      (local ? '' : ' Er ændringen lige blevet lagt ud, kan der gå et par minutter, før den kan hentes.') + `</span>${reloadBtn}`);
+  }
+
   let busy = false, last = 0;
   async function check() {
     if (busy) return;
@@ -2706,7 +2718,7 @@ render();
     try {
       if (!mine) throw new Error('fp');
       const r = await fetch(API, { cache: 'no-store' });
-      if (!r.ok) throw new Error('api ' + r.status);
+      if (!r.ok) { await fallback(r.status); return; }
       const commits = await r.json();
       if (!commits.length) throw new Error('tom');
       const newest = describe(commits[0]);
