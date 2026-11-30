@@ -1721,6 +1721,36 @@ function sketchMap(sec, sFit, minPx, cx, zTop) {
   return { s, X: y => cx + fy(y), Y: z => z0 + Hpx - fz(z), warped: ey.length + ez.length > 0 };
 }
 const notToScale = (x, y) => `<text x="${x}" y="${y}" style="fill:var(--muted);font:italic 10.5px var(--f-body)">Tynde plader er tegnet tykkere end målfast</text>`;
+// Højdeintervaller [z0, z1], hvor et effektivt tværsnit slet ikke har materiale (fx den fjernede del af kroppen).
+// Bredden i niveau z er summen af korderne gennem tværsnittets stykker med fortegn (negative stykker = huller).
+function emptyZones(E, h) {
+  if (!E || !E.shapes || !E.holes || !E.holes.length) return [];
+  const chord = (pts, z) => {
+    const xs = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      if ((a[1] <= z && b[1] > z) || (b[1] <= z && a[1] > z)) xs.push(a[0] + (z - a[1]) * (b[0] - a[0]) / (b[1] - a[1]));
+    }
+    xs.sort((u, v) => u - v);
+    let L = 0; for (let i = 0; i + 1 < xs.length; i += 2) L += xs[i + 1] - xs[i];
+    return L;
+  };
+  const zs = [...new Set(E.shapes.flatMap(sh => sh.pts.map(q => q[1])).concat([0, h]))].filter(z => z >= 0 && z <= h).sort((u, v) => u - v);
+  const tol = 1e-6 * Math.max(h, 1), out = [];
+  for (let i = 0; i + 1 < zs.length; i++) {
+    const a = zs[i], b = zs[i + 1]; if (b - a < 1e-9) continue;
+    const zm = (a + b) / 2, w = E.shapes.reduce((t, sh) => t + (sh.s == null ? 1 : Math.sign(sh.s)) * chord(sh.pts, zm), 0);
+    if (w > tol) continue;
+    if (out.length && Math.abs(out[out.length - 1][1] - a) < 1e-9) out[out.length - 1][1] = b; else out.push([a, b]);
+  }
+  return out;
+}
+// Foreningsmængden af to lister med intervaller
+function unionZones(A, B) {
+  const all = [...A, ...B].map(r => r.slice()).sort((u, v) => u[0] - v[0]), out = [];
+  for (const r of all) { if (out.length && r[0] <= out[out.length - 1][1] + 1e-9) out[out.length - 1][1] = Math.max(out[out.length - 1][1], r[1]); else out.push(r); }
+  return out;
+}
 function svgSection(res, eff) {
   const sec = res.sec, G = res.G, isC = sec.type === 'channel', isZ = !!eff && eff === res.effZ, wZ = !isC && res.MzEd !== 0 && sec.type !== 'angle';
   const dz = isC && !isZ && hasDeltaMz(res), H0 = 430, W = 640, H = H0 + (dz ? 0 : isC ? 229 : wZ ? 160 : 0), top = 72, bot = 40, secH = H0 - top - bot;
@@ -1793,9 +1823,11 @@ function svgSection(res, eff) {
   const sN = res.NEd / sA, mT = sM * (zH - sZ) / sI, mB = sM * (zL - sZ) / sI;
   const sub = (b, x) => `${b}<tspan dy="3" font-size="8">${x}</tspan><tspan dy="-3"></tspan>`;
   const cols = [];
-  if (res.NEd !== 0 || sM === 0) cols.push({ t: e44 && sA !== G.A ? sub('N/A', 'eff') : 'N/A', zl: 0, zh: sec.h, b: sN, tp: sN });
-  if (sM !== 0) cols.push({ t: `${Math.abs(dMy) > 1e-6 ? 'M' : sub('M', 'y')}/${sub('W', effY ? 'eff,y' : 'el,y')}`, zl: zL, zh: zH, b: mB, tp: mT });
-  if (cols.length === 2) cols.push({ t: 'samlet', zl: zL, zh: zH, b: sN + mB, tp: sN + mT });
+  // Huller i kurverne, hvor det effektive tværsnit, leddet regnes på, ikke har materiale. Den samlede kurve: huller fra begge
+  const gN = e44 && sA !== G.A ? emptyZones(res.effN, sec.h) : [], gM = effY ? emptyZones(effY, sec.h) : [];
+  if (res.NEd !== 0 || sM === 0) cols.push({ t: e44 && sA !== G.A ? sub('N/A', 'eff') : 'N/A', zl: 0, zh: sec.h, b: sN, tp: sN, gaps: gN });
+  if (sM !== 0) cols.push({ t: `${Math.abs(dMy) > 1e-6 ? 'M' : sub('M', 'y')}/${sub('W', effY ? 'eff,y' : 'el,y')}`, zl: zL, zh: zH, b: mB, tp: mT, gaps: gM });
+  if (cols.length === 2) cols.push({ t: 'samlet', zl: zL, zh: zH, b: sN + mB, tp: sN + mT, gaps: unionZones(gN, gM) });
   const tens = c => Math.max(0, -Math.min(c.b, c.tp)), comp = c => Math.max(0, c.b, c.tp), mg = 28, gap = 14;
   // Hver kurve får sit eget lodrette mål til højre: højden af tryk- og trækzonen (mm). Tegningen gøres bredere for at give plads
   const DIMW = 28, hasDim = c => Math.abs(c.tp) > 1e-9 || Math.abs(c.b) > 1e-9;
@@ -1815,8 +1847,16 @@ function svgSection(res, eff) {
       return `<polygon points="${x0},${Y(a[0])} ${SX(a[1])},${Y(a[0])} ${SX(b[1])},${Y(b[0])} ${x0},${Y(b[0])}" style="fill:${col};fill-opacity:.18;stroke:${col};stroke-width:1.2"/>`;
     };
     if (Math.abs(c.tp) > 1e-9 || Math.abs(c.b) > 1e-9) {
-      if (c.tp * c.b < 0) { const zz = c.zl - c.b * (c.zh - c.zl) / (c.tp - c.b); out += poly([c.zl, c.b], [zz, 0]) + poly([zz, 0], [c.zh, c.tp]); }
-      else out += poly([c.zl, c.b], [c.zh, c.tp]);
+      // Kurven tegnes kun, hvor der er materiale: delt i stykker uden om hullerne, og hvert stykke delt ved σ = 0
+      const sg = z => c.b + (c.tp - c.b) * (z - c.zl) / (c.zh - c.zl), segs = [];
+      let z0 = c.zl;
+      for (const [a, b] of c.gaps || []) { if (b <= c.zl || a >= c.zh) continue; if (a > z0) segs.push([z0, a]); z0 = Math.max(z0, b); }
+      if (c.zh > z0) segs.push([z0, c.zh]);
+      for (const [a, b] of segs) {
+        const sa = sg(a), sb = sg(b);
+        if (sa * sb < 0) { const zz = zeroPt(a, sa, b, sb); out += poly([a, sa], [zz, 0]) + poly([zz, 0], [b, sb]); }
+        else out += poly([a, sa], [b, sb]);
+      }
     }
     out += `<line x1="${x0}" y1="${Y(sec.h) - 8}" x2="${x0}" y2="${Y(0) + 8}" style="stroke:var(--ink);stroke-width:1"/>`;
     out += `<text x="${x0 + (comp(c) - tens(c)) * sc / 2}" y="${Y(sec.h) - 14}" text-anchor="middle" style="fill:var(--ink);font:600 11px var(--f-body)">${cols.length > 1 ? (i + 1) + '. ' : ''}${c.t}</text>`;
@@ -2017,8 +2057,9 @@ function deltaMzHTML(res) {
 function sigma644Note(res) {
   const T = res.I.terms || {};
   if (T.Aeff == null || T.Mtot == null || res.sec.type === 'angle') return '';
-  const effY = T.Mtot >= 0 ? res.effMp : res.effMn, aE = T.Aeff !== res.G.A;
-  return `<p class="hint" style="margin-top:8px">Spændingerne til højre er leddene i (6.44) og er de samme i alle visninger: N/A${aE ? '<sub>eff</sub> med A<sub>eff</sub> fra ren tryk' : ''} og M/W${effY ? `<sub>eff,y</sub> med W<sub>eff,y</sub> fra ren bøjning med tryk i ${T.Mtot >= 0 ? 'oversiden' : 'undersiden'}` : '<sub>el,y</sub> på bruttotværsnittet'}. ${aE || effY ? 'Leddene regnes på hvert sit tværsnit, så den samlede spænding er kontrolspændingen i yderfibrene, ikke én spændingsfordeling på det tegnede tværsnit.' : ''}</p>`;
+  const effY = T.Mtot >= 0 ? res.effMp : res.effMn, aE = T.Aeff !== res.G.A, h = res.sec.h;
+  const hole = (aE && res.NEd !== 0 && emptyZones(res.effN, h).length > 0) || (T.Mtot !== 0 && effY && emptyZones(effY, h).length > 0);
+  return `<p class="hint" style="margin-top:8px">Spændingerne til højre er leddene i (6.44) og er de samme i alle visninger: N/A${aE ? '<sub>eff</sub> med A<sub>eff</sub> fra ren tryk' : ''} og M/W${effY ? `<sub>eff,y</sub> med W<sub>eff,y</sub> fra ren bøjning med tryk i ${T.Mtot >= 0 ? 'oversiden' : 'undersiden'}` : '<sub>el,y</sub> på bruttotværsnittet'}. ${aE || effY ? 'Leddene regnes på hvert sit tværsnit, så den samlede spænding er kontrolspændingen i yderfibrene, ikke én spændingsfordeling på det tegnede tværsnit.' : ''}${hole ? ' Hvor et tværsnit ikke har materiale (den fjernede del), er der ingen spænding, så kurven har et hul der.' + (res.NEd !== 0 && T.Mtot !== 0 ? ' Den samlede kurve har huller, hvor mindst ét af de to tværsnit mangler materiale.' : '') : ''}</p>`;
 }
 /* ---------- Brutto- og nettotværsnit: små tegninger ---------- */
 function svgThumb(res, eff) {
