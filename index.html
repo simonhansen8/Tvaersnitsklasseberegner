@@ -222,7 +222,7 @@ button.thumb:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
     <legend>Profiltype</legend>
     <div class="seg seven" role="radiogroup" aria-label="Profiltype">
       <label><input type="radio" name="typ" id="typ-rolled" value="rolled" checked>Valset I/H</label>
-      <label><input type="radio" name="typ" id="typ-welded" value="welded">Svejst I</label>
+      <label><input type="radio" name="typ" id="typ-welded" value="welded">Opsvejst</label>
       <label><input type="radio" name="typ" id="typ-tee" value="tee">T-profil</label>
       <label><input type="radio" name="typ" id="typ-channel" value="channel">C/U-profil</label>
       <label><input type="radio" name="typ" id="typ-rhs" value="rhs">RHS/SHS</label>
@@ -246,12 +246,34 @@ button.thumb:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
       <div class="row2">
         <label class="f">Højde h <span class="u">mm</span><input type="text" inputmode="decimal" id="w_h" value="1000"></label>
         <label class="f">Krop t<sub>w</sub> <span class="u">mm</span><input type="text" inputmode="decimal" id="w_tw" value="8"></label>
+      </div>
+      <label class="f">Overflange placering<select id="w_tpos">
+          <option value="c">Centreret på kroppen</option>
+          <option value="r">Kant ved kroppen, stikker ud til højre</option>
+          <option value="l">Kant ved kroppen, stikker ud til venstre</option>
+          <option value="e">Forskudt (angiv e)</option>
+        </select></label>
+      <div class="row2">
         <label class="f">Overflange b <span class="u">mm</span><input type="text" inputmode="decimal" id="w_bt" value="300"></label>
         <label class="f">Overflange t<sub>f</sub> <span class="u">mm</span><input type="text" inputmode="decimal" id="w_tft" value="20"></label>
+        <label class="f" id="w_etL" hidden>Overflange e <span class="u">mm</span><input type="text" inputmode="decimal" id="w_et" value="0"></label>
+      </div>
+      <label class="f">Underflange placering<select id="w_bpos">
+          <option value="c">Centreret på kroppen</option>
+          <option value="r">Kant ved kroppen, stikker ud til højre</option>
+          <option value="l">Kant ved kroppen, stikker ud til venstre</option>
+          <option value="e">Forskudt (angiv e)</option>
+          <option value="none">Ingen underflange</option>
+        </select></label>
+      <div class="row2" id="w_bot">
         <label class="f">Underflange b <span class="u">mm</span><input type="text" inputmode="decimal" id="w_bb" value="300"></label>
         <label class="f">Underflange t<sub>f</sub> <span class="u">mm</span><input type="text" inputmode="decimal" id="w_tfb" value="20"></label>
+        <label class="f" id="w_ebL" hidden>Underflange e <span class="u">mm</span><input type="text" inputmode="decimal" id="w_eb" value="0"></label>
+      </div>
+      <div class="row2">
         <label class="f">Kantsvejs a <span class="u">mm</span><input type="text" inputmode="decimal" id="w_a" value="5"></label>
       </div>
+      <p class="hint">Hver flange kan sidde centreret eller forskudt. e er afstanden fra kroppens midte til flangens midte (+ mod højre). Flugter flangens kant med kroppen, stikker flangen kun ud til én side, og kantsvejsen ligger kun på den side. Hver flangeside klassificeres for sig. Uden underflange er profilet et T-profil.</p>
     </div>
 
     <div id="g-tee" style="display:grid;gap:10px" hidden>
@@ -276,6 +298,7 @@ button.thumb:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
         <label class="f">Flange t<sub>f</sub> <span class="u">mm</span><input type="text" inputmode="decimal" id="t_tf" value="15"></label>
         <label class="f">Kantsvejs a <span class="u">mm</span><input type="text" inputmode="decimal" id="t_a" value="4"></label>
       </div>
+      <div class="reset" id="tee-add"><p class="hint">Vil du prøve med en bundflange (centreret eller i kanten)?</p><button type="button" id="teeToPlate">Tilføj bundflange</button></div>
       <p class="hint">h er T-profilets samlede højde. Flangen ligger øverst. Positivt M<sub>y,Ed</sub> giver tryk i flangen, negativt giver tryk i kroppens frie kant.</p>
     </div>
 
@@ -600,6 +623,46 @@ const Core = (() => {
         { id: 'ft', label: 'Overflange', kind: 'outstand', orient: 'h', side: 'top', c: b - tw - w, t: tf, zRange: [h - tf, h], roots: [root], dirs: [1], cDef: 'c = b − t<sub>w</sub> − √2·a', cNum: `${fm(b)} − ${fm(tw)} − √2·${fm(a)}` },
         { id: 'fb', label: 'Underflange', kind: 'outstand', orient: 'h', side: 'bot', c: b - tw - w, t: tf, zRange: [0, tf], roots: [root], dirs: [1], cDef: 'c = b − t<sub>w</sub> − √2·a', cNum: `${fm(b)} − ${fm(tw)} − √2·${fm(a)}` }
       ]
+    };
+  }
+  // Opsvejst tværsnit af frie plader: krop + overflange + valgfri underflange. Hver flange kan sidde centreret eller forskudt
+  // (et, eb = flangens midte målt fra kroppens midte, + mod højre). Flugter flangens kant med kroppen, stikker den kun ud til én side,
+  // og kantsvejsen ligger kun på den side. Hver flangeside er sin egen udstående del med sit eget c.
+  // Centrerede flanger giver de almindelige svejste I- og T-profiler. Koordinater: tværsnittets samlede bredde ligger symmetrisk om y = 0.
+  function buildPlate({ h, tw, bt, tft, et = 0, bb = 0, tfb = 0, eb = 0, a }) {
+    const hasB = bb > 0 && tfb > 0;
+    if (Math.abs(et) < 1e-9 && (!hasB || Math.abs(eb) < 1e-9)) return hasB ? buildWelded({ h, tw, bt, tft, bb, tfb, a }) : buildTee({ h, tw, b: bt, tf: tft, a });
+    const w = a * S2, fls = [{ b: bt, e: et, tf: tft, z0: h - tft, top: true }].concat(hasB ? [{ b: bb, e: eb, tf: tfb, z0: 0, top: false }] : []);
+    const edges = fls.flatMap(F => [F.e - F.b / 2, F.e + F.b / 2]).concat([-tw / 2, tw / 2]);
+    const yMin = Math.min(...edges), yMax = Math.max(...edges), ys = -(yMin + yMax) / 2, B = yMax - yMin, y0 = ys - tw / 2, y1 = ys + tw / 2;
+    const zLo = hasB ? tfb : 0, zHi = h - tft;
+    const shapes = [{ pts: rect(y0, y1, zLo, zHi), s: 1 }];
+    const elements = [];
+    const ttf = F => F.top ? 't<sub>f,o</sub>' : 't<sub>f,u</sub>', bn = F => F.top ? 'b<sub>o</sub>' : 'b<sub>u</sub>', en = F => F.top ? 'e<sub>o</sub>' : 'e<sub>u</sub>';
+    if (hasB) elements.push({ id: 'web', label: 'Krop', kind: 'internal', orient: 'v', c: h - tft - tfb - 2 * w, t: tw, zA: tfb + w, zB: h - tft - w, yRanges: [[y0, y1]], cDef: 'c = h − t<sub>f,o</sub> − t<sub>f,u</sub> − 2√2·a', cNum: `${fm(h)} − ${fm(tft)} − ${fm(tfb)} − 2·√2·${fm(a)}` });
+    else elements.push({ id: 'web', label: 'Krop', kind: 'outstand', orient: 'v', c: h - tft - w, t: tw, zA: 0, zB: h - tft - w, yRanges: [[y0, y1]], cDef: 'c = h − t<sub>f</sub> − √2·a (fri kant i underkant)', cNum: `${fm(h)} − ${fm(tft)} − √2·${fm(a)}` });
+    for (const F of fls) {
+      const yl = ys + F.e - F.b / 2, yr = ys + F.e + F.b / 2, zr = [F.z0, F.z0 + F.tf], base = F.top ? 'Overflange' : 'Underflange', id = F.top ? 'ft' : 'fb', side = F.top ? 'top' : 'bot';
+      shapes.push({ pts: rect(yl, yr, zr[0], zr[1]), s: 1 });
+      const oR = yr - y1, oL = y0 - yl; // fremspring på hver side af kroppen
+      const cR = oR - w, cL = oL - w;
+      const mk = (sfx, lbl, c, root, dir, def, numTxt) => ({ id: id + sfx, label: lbl, kind: 'outstand', orient: 'h', side, c, t: F.tf, zRange: zr, roots: [root], dirs: [dir], cDef: def, cNum: numTxt });
+      const sgnE = v => (v < 0 ? ' + ' : ' − ') + fm(Math.abs(v));
+      if (cR > 1e-9 && cL > 1e-9 && Math.abs(cR - cL) < 1e-9) {
+        elements.push({ ...mk('', base, cR, y1 + w, 1, 'c = (b − t<sub>w</sub>)/2 − √2·a', `(${fm(F.b)} − ${fm(tw)})/2 − √2·${fm(a)}`), roots: [y1 + w, y0 - w], dirs: [1, -1] });
+        continue;
+      }
+      const two = cR > 1e-9 && cL > 1e-9;
+      if (cR > 1e-9) elements.push(mk(two ? 'R' : '', two ? base + ' højre' : base + ' (stikker ud til højre)', cR, y1 + w, 1,
+        `c = ${bn(F)}/2 + ${en(F)} − t<sub>w</sub>/2 − √2·a`, `${fm(F.b)}/2${F.e < 0 ? ' − ' : ' + '}${fm(Math.abs(F.e))} − ${fm(tw)}/2 − √2·${fm(a)}`));
+      if (cL > 1e-9) elements.push(mk(two ? 'L' : '', two ? base + ' venstre' : base + ' (stikker ud til venstre)', cL, y0 - w, -1,
+        `c = ${bn(F)}/2 − ${en(F)} − t<sub>w</sub>/2 − √2·a`, `${fm(F.b)}/2${sgnE(F.e)} − ${fm(tw)}/2 − √2·${fm(a)}`));
+    }
+    const fmt = (b, t, e) => `${tx(b)}×${tx(t)}${Math.abs(e) > 1e-9 ? ` (e = ${tx(e)})` : ''}`;
+    return {
+      type: 'plate', name: `Opsvejst ${tx(h)}×${tx(tw)} / ${fmt(bt, tft, et)}${hasB ? ` / ${fmt(bb, tfb, eb)}` : ''}`, h, bmax: B, tmax: Math.max(tw, tft, hasB ? tfb : 0),
+      dims: { h, tw, bt, tft, et, bb: hasB ? bb : 0, tfb: hasB ? tfb : 0, eb: hasB ? eb : 0, a, yw: ys, hasB },
+      shapes, elements
     };
   }
   // Korteste bue fra p0 til p1 om centrum c
@@ -1026,6 +1089,9 @@ const Core = (() => {
       return { Av: Math.max(A - 2 * d.b * d.tf + (d.tw + 2 * d.r) * d.tf, hw * d.tw), txt: 'A − 2bt<sub>f</sub> + (t<sub>w</sub> + 2r)t<sub>f</sub> ≥ η·h<sub>w</sub>t<sub>w</sub>', rects: [rect(-d.tw / 2, d.tw / 2, d.tf, h - d.tf)], hw, tw: d.tw }; }
     if (sec.type === 'welded') { const hw = h - d.tft - d.tfb;
       return { Av: hw * d.tw, txt: 'η·h<sub>w</sub>t<sub>w</sub>', rects: [rect(-d.tw / 2, d.tw / 2, d.tfb, h - d.tft)], hw, tw: d.tw }; }
+    if (sec.type === 'plate') { const y0 = d.yw - d.tw / 2, z0 = d.hasB ? d.tfb : 0, hw = h - d.tft - z0;
+      return d.hasB ? { Av: hw * d.tw, txt: 'η·h<sub>w</sub>t<sub>w</sub>', rects: [rect(y0, y0 + d.tw, z0, h - d.tft)], hw, tw: d.tw }
+        : { Av: d.tw * (h - d.tft / 2), txt: 't<sub>w</sub>(h − t<sub>f</sub>/2)', rects: [rect(y0, y0 + d.tw, 0, h - d.tft)] }; }
     if (sec.type === 'tee') {
       const r = [rect(-d.tw / 2, d.tw / 2, 0, h - d.tf)];
       return sec.sub === 'rolled' ? { Av: A - d.b * d.tf + (d.tw + 2 * d.r) * d.tf / 2, txt: 'A − bt<sub>f</sub> + (t<sub>w</sub> + 2r)t<sub>f</sub>/2', rects: r }
@@ -1051,12 +1117,12 @@ const Core = (() => {
      I-profil med klasse 3-krop og flanger i klasse 1–2: kroppens trykzone erstattes af 20εt_w ved trykflangen
      og 20εt_w ved det effektive tværsnits plastiske nullinje; derefter plastisk bæreevne. */
   function effClass2(sec, base, G, N, M, fyd, eps) {
-    if (sec.type !== 'rolled' && sec.type !== 'welded') return null;
-    const d = sec.dims, compTop = M >= 0, h = sec.h, tw = d.tw, L20 = 20 * eps * tw;
+    if (sec.type !== 'rolled' && sec.type !== 'welded' && !(sec.type === 'plate' && sec.dims.hasB)) return null;
+    const d = sec.dims, compTop = M >= 0, h = sec.h, tw = d.tw, L20 = 20 * eps * tw, yw = sec.type === 'plate' ? d.yw : 0;
     const tfTop = sec.type === 'rolled' ? d.tf : d.tft, tfBot = sec.type === 'rolled' ? d.tf : d.tfb;
     const wLo = tfBot, wHi = h - tfTop; // kroppen mellem flangerne
     const holeOf = zp => { const a = compTop ? zp + L20 : wLo + L20, b = compTop ? wHi - L20 : zp - L20;
-      return b - a > 1e-9 ? [rect(-tw / 2, tw / 2, Math.max(a, wLo), Math.min(b, wHi))] : []; };
+      return b - a > 1e-9 ? [rect(yw - tw / 2, yw + tw / 2, Math.max(a, wLo), Math.min(b, wHi))] : []; };
     const effAt = zp => cutHoles(base, holeOf(zp));
     const f = zp => { const e = effAt(zp), up = sumProps(e.shapes, [1, zp, true]).A, dn = sumProps(e.shapes, [1, zp, false]).A;
       return (compTop ? up - dn : dn - up) - N / fyd; };
@@ -1414,7 +1480,7 @@ const Core = (() => {
     return { sec, fy, eps, gM0, fyd, G, NEd, MEd, MzEd, VEd, cN, cM, cC, cMz, effN, effMp, effMn, effMz, effZ, R, I };
   }
 
-  return { supportsMz, doublySym, LIB, HOLLOW, ANGLES, CHAN, upnSlope, buildRolledChannel, buildRolledTee, buildAngle, catalog, GRADES, fyTable, fyRange, gammaM0, buildRolled, buildRolledDims, buildWelded, buildTee, buildChannel, buildRHS, buildCHS, rhsRadii, run, combinedClass, kSigmaInternal, kSigmaOutstand, internalWidths, outstandWidths };
+  return { supportsMz, doublySym, LIB, HOLLOW, ANGLES, CHAN, upnSlope, buildRolledChannel, buildRolledTee, buildAngle, catalog, GRADES, fyTable, fyRange, gammaM0, buildRolled, buildRolledDims, buildWelded, buildPlate, buildTee, buildChannel, buildRHS, buildCHS, rhsRadii, run, combinedClass, kSigmaInternal, kSigmaOutstand, internalWidths, outstandWidths };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 </script>
@@ -1518,11 +1584,21 @@ function buildSection() {
   }
   if (t === 'welded') {
     const p = { h: num('w_h'), tw: num('w_tw'), bt: num('w_bt'), tft: num('w_tft'), bb: num('w_bb'), tfb: num('w_tfb'), a: num('w_a') };
-    need(['h', 'tw', 'bt', 'tft', 'bb', 'tfb'].every(k => p[k] > 0), 'Alle pladedimensioner skal være positive tal.');
+    const tp = $('w_tpos').value, bp = $('w_bpos').value, hasB = bp !== 'none', w2 = Math.SQRT2 * p.a;
+    need(['h', 'tw', 'bt', 'tft'].concat(hasB ? ['bb', 'tfb'] : []).every(k => p[k] > 0), 'Alle pladedimensioner skal være positive tal.');
     need(p.a >= 0, 'Kantsvejsens a-mål skal være 0 eller større.');
-    need(p.tft + p.tfb + 2 * Math.SQRT2 * p.a < p.h, 'Flangetykkelser og svejsninger fylder mere end profilhøjden.');
-    need(p.bt > p.tw + 2 * Math.SQRT2 * p.a && p.bb > p.tw + 2 * Math.SQRT2 * p.a, 'Flangebredden skal være større end t<sub>w</sub> + 2√2·a.');
-    return Core.buildWelded(p);
+    // e: flangens midte målt fra kroppens midte, + mod højre. Kant ved kroppen: flangens kant flugter med kroppens side
+    const ecc = (pos, b, id) => pos === 'r' ? (b - p.tw) / 2 : pos === 'l' ? -(b - p.tw) / 2 : pos === 'e' ? num(id) : 0;
+    p.et = ecc(tp, p.bt, 'w_et'); p.eb = hasB ? ecc(bp, p.bb, 'w_eb') : 0;
+    need(isFinite(p.et) && isFinite(p.eb), 'Forskydningen e skal være et tal (0 for centreret).');
+    if (!hasB) { p.bb = 0; p.tfb = 0; }
+    need(p.tft + p.tfb + (hasB ? 2 : 1) * w2 < p.h, hasB ? 'Flangetykkelser og svejsninger fylder mere end profilhøjden.' : 'Flangetykkelse og svejsning fylder mere end profilhøjden.');
+    const chk = (b, e, nm) => {
+      need(b >= p.tw && Math.abs(e) <= (b - p.tw) / 2 + 1e-9, `${nm} skal dække hele kroppens tykkelse: b ≥ t<sub>w</sub> og |e| ≤ (b − t<sub>w</sub>)/2 = ${f(Math.max(0, (b - p.tw) / 2), 1)} mm.`);
+      need(Math.abs(e) > 1e-9 ? b > p.tw + w2 : b > p.tw + 2 * w2, Math.abs(e) > 1e-9 ? `${nm}s bredde skal være større end t<sub>w</sub> + √2·a.` : 'Flangebredden skal være større end t<sub>w</sub> + 2√2·a.');
+    };
+    chk(p.bt, p.et, 'Overflangen'); if (hasB) chk(p.bb, p.eb, 'Underflangen');
+    return Core.buildPlate(p);
   }
   if (t === 'tee' && radio('tmode') === 'cut') {
     const p = { h: num('tc_h'), b: num('tc_b'), tw: num('tc_tw'), tf: num('tc_tf'), r: num('tc_r') };
@@ -1670,7 +1746,7 @@ function svgSection(res, eff) {
     out += `<line x1="${xa}" y1="${Y(eff.zc)}" x2="${xb}" y2="${Y(eff.zc)}" style="stroke:var(--k4);stroke-width:1.1;stroke-dasharray:5 3"/>`;
     out += `<text x="${xb + 4}" y="${Y(eff.zc) + (eff.zc > G.zc ? -3 : 12)}" style="fill:var(--k4);font:11px var(--f-body)">TP<tspan dy="3" font-size="8">eff</tspan></text>`;
   }
-  if (sec.type === 'channel') {
+  if (sec.type === 'channel' || sec.type === 'plate') {
     const ya = Y(sec.h) - 10, yb = Y(0) + 10;
     out += `<line x1="${X(G.yc)}" y1="${ya}" x2="${X(G.yc)}" y2="${yb}" style="stroke:var(--ink);stroke-width:.9;stroke-dasharray:8 3 2 3"/>`;
     if (eff && eff.P && Math.abs(eff.P.yc - G.yc) > 1e-3) {
@@ -1699,8 +1775,8 @@ function svgSection(res, eff) {
       + `<text x="${x - 5}" y="${(Y(0) + Y(z)) / 2}" transform="rotate(-90 ${x - 5} ${(Y(0) + Y(z)) / 2})" text-anchor="middle" style="fill:${col};font:11px var(--f-mono);${halo}">${f(z, 1)}</text>`;
     out += vD(X(-sec.bmax / 2) - 10, G.zc, 'var(--ink)');
     if (ezc != null) out += vD(X(-sec.bmax / 2) - 24, ezc, 'var(--k4)');
-    const ecy = sec.type === 'channel' ? (eff && eff.P ? eff.P.yc : null) : sec.type === 'angle' ? (eff ? eff.yc : null) : null;
-    if (sec.type === 'channel' || sec.type === 'angle') {
+    const ecy = sec.type === 'channel' || sec.type === 'plate' ? (eff && eff.P ? eff.P.yc : null) : sec.type === 'angle' ? (eff ? eff.yc : null) : null;
+    if (sec.type === 'channel' || sec.type === 'angle' || sec.type === 'plate') {
       const hD = (y, yc, col) => `<g style="stroke:${col};stroke-width:.8;fill:none">${tk(X(-sec.bmax / 2), y, X(yc), y)}${tk(X(-sec.bmax / 2), y - 4, X(-sec.bmax / 2), y + 4)}${tk(X(yc), y - 4, X(yc), y + 4)}</g>`
         + `<text x="${(X(-sec.bmax / 2) + X(yc)) / 2}" y="${y - 3}" text-anchor="middle" style="fill:${col};font:11px var(--f-mono);${halo}">${f(yc + sec.bmax / 2, 1)}</text>`;
       out += hD(Y(0) + 20, G.yc, 'var(--ink)');
@@ -2213,8 +2289,15 @@ function stress644HTML(res) {
 }
 
 /* ---------- Bemærkninger i resuméet: valgfrie regler og forskydning ---------- */
+// Opsvejst tværsnit med forskudte flanger: vinkel mellem y-aksen og hovedaksen (grader), tan 2θ = −2I_yz/(I_y − I_z)
+const plateTheta = G => 0.5 * Math.atan2(-2 * G.Iyz, G.Iy - G.Iz) * 180 / Math.PI;
 function summaryNotes(res) {
   const n = [], V = res.R.V, I = res.I;
+  if (res.sec.type === 'plate') {
+    const th = plateTheta(res.G), eNy = res.effN ? res.effN.P.yc - res.G.yc : 0;
+    n.push([Math.abs(th) > 2 ? 'bad' : 'ok', `Forskudt flange: tværsnittet er ikke symmetrisk om lodret akse, og hovedakserne er drejet θ = ${f(th, 1)}° (I<sub>yz</sub> = ${f(res.G.Iyz / 1e6, 2)}·10⁶ mm⁴). M<sub>y,Ed</sub> regnes om den vandrette akse, som om profilet er fastholdt sideværts (fx af et dæk). Skæv bøjning er ikke medtaget.`]);
+    if (res.effN && res.NEd > 0 && Math.abs(eNy) > 0.05) n.push(['bad', `A<sub>eff</sub> flytter tyngdepunktet ${f(Math.abs(eNy), 1)} mm vandret (e<sub>N,y</sub>). Tillægsmomentet om z, N<sub>Ed</sub>·e<sub>N,y</sub> = ${f(Math.abs(res.NEd * eNy) / 1e6, 1)} kNm, er ikke med i udnyttelsen (forudsætter sideværts fastholdelse).`]);
+  }
   if (res.cC.reduced) n.push(['ok', `Klasse 4 → 3 efter 5.5.2(9) (reduceret slankhed ved den aktuelle trykspænding). Gælder kun tværsnitskontrollen, ikke stabilitet efter 6.3.`]);
   if (I.eff2?.used) n.push(['ok', `Klasse 3 regnet som effektiv klasse 2 (5.5.2(11)): ${f(I.eff2.util * 100, 1)} % mod ${f(I.eff2.util3 * 100, 1)} % elastisk.`]);
   if (I.terms?.zSrc === 'N') n.push(['ok', `Valgfri regel: W<sub>z</sub> = ${f(I.terms.Weffz / 1e3, 1)}·10³ mm³ fra det effektive tværsnit ved ren tryk (konservativt i forhold til EN 1993-1-5, 4.3(4)).`]);
@@ -2231,6 +2314,7 @@ function inputsHTML(sec, fyT, fy, gm, NEd, MEd, MzEd, VEd) {
     c.querySelectorAll('input, select, .u').forEach(x => x.remove());
     return `${c.innerHTML.trim()} = ${fv(num(l.querySelector('input').id))} ${u}`;
   });
+  if (typ() === 'welded') { const pl = id => $(id).selectedOptions[0]?.textContent.toLowerCase() || ''; dims.push(`Overflange: ${pl('w_tpos')}`, `Underflange: ${pl('w_bpos')}`); }
   if (sec.type === 'rhs') dims.push(`${radio('mfg') === 'hot' ? 'Varmformet (EN 10210)' : 'Koldformet (EN 10219)'}, r<sub>o</sub> = ${fv(sec.dims.ro)} mm, r<sub>i</sub> = ${fv(sec.dims.ri)} mm`);
   const optTxt = id => $(id).selectedOptions[0]?.textContent || '';
   const row = (k, v) => `<dt>${k}</dt><dd>${v}</dd>`;
@@ -2252,6 +2336,8 @@ function render() {
   saveState();
   ['rolled', 'welded', 'tee', 'channel', 'rhs', 'chs', 'angle'].forEach(t => $('g-' + t).hidden = typ() !== t);
   $('tee-cut').hidden = radio('tmode') !== 'cut'; $('tee-w').hidden = radio('tmode') === 'cut';
+  $('tee-add').hidden = radio('tmode') === 'cut';
+  $('w_etL').hidden = $('w_tpos').value !== 'e'; $('w_bot').hidden = $('w_bpos').value === 'none'; $('w_ebL').hidden = $('w_bpos').value !== 'e';
   $('ch-rolled').hidden = radio('cmode') !== 'rolled'; $('ch-w').hidden = radio('cmode') === 'rolled'; $('chWeldTxt').hidden = radio('cmode') === 'rolled';
   $('MEd').disabled = typ() === 'angle'; $('VEd').disabled = typ() === 'angle';
   $('fyManBox').hidden = !$('fyMan').checked;
@@ -2400,6 +2486,12 @@ function render() {
       if (res.effMz) h += `<tr><td>W<sub>eff,z</sub> spids / krop (ren bøjning om z)</td><td>10³ mm³</td><td class="num na">–</td><td class="num">${f(res.effMz.WTip / 1e3, 1)} / ${f(res.effMz.WWeb / 1e3, 1)}</td>${'<td class="num na">–</td>'.repeat(ncol - 2)}</tr>
         <tr><td>e<sub>N,y</sub> = y<sub>c,eff</sub> − y<sub>c</sub></td><td>mm</td><td class="num na">–</td><td class="num">${f(res.effN.eNy, 1)}</td>${'<td class="num na">–</td>'.repeat(ncol - 2)}</tr>`;
     }
+    if (sec.type === 'plate') {
+      const b2 = sec.bmax / 2, effCols = [res.effN, res.effMp, res.effMn].filter((E, i) => i === 0 ? E : i === 1 ? showP : showM);
+      h += `<tr><td>y<sub>c</sub> fra venstre kant</td><td>mm</td><td class="num">${f(G.yc + b2, 1)}</td>${effCols.map(E => `<td class="num">${f(E.P.yc + b2, 1)}</td>`).join('')}</tr>`;
+      h += extra('I<sub>yz</sub> (deviationsmoment)', '10⁶ mm⁴', G.Iyz / 1e6, 2) + extra('Hovedaksernes drejning θ', '°', plateTheta(G), 1);
+      if (res.effN) h += `<tr><td>e<sub>N,y</sub> = y<sub>c,eff</sub> − y<sub>c</sub></td><td>mm</td><td class="num na">–</td><td class="num">${f(res.effN.P.yc - G.yc, 1)}</td>${'<td class="num na">–</td>'.repeat(ncol - 2)}</tr>`;
+    }
     if (res.effN) h += `<tr><td>e<sub>N</sub> = z<sub>c</sub> − z<sub>c,eff</sub></td><td>mm</td><td class="num na">–</td><td class="num">${f(-res.effN.eN + 0, 1)}</td>${'<td class="num na">–</td>'.repeat(ncol - 2)}</tr>`;
     h += `</tbody></table></div></section>`;
 
@@ -2467,6 +2559,7 @@ function render() {
     <li>L-profiler: benene kontrolleres som udstående dele med c = ben − t − r<sub>1</sub>, og vinklen efter tabel 5.2 ark 3 (h/t ≤ 15ε og (b + h)/2t ≤ 11,5ε, ellers klasse 4). Ark 3 gælder ikke for vinkler i kontinuert kontakt med andre dele. Effektive bredder med b̄ = benlængden og k<sub>σ</sub> = 0,43. Kun normalkraft.</li>
     <li>T-profiler (svejste og udskåret af IPE/HE, h = halv profilhøjde): kroppen er en udstående del (tabel 5.2 ark 2) med fri kant i underkant. Klasse 1–2 med 9ε/α og 10ε/α, når den frie kant er i tryk, ellers 9ε/(α√α) og 10ε/(α√α). Klasse 3 med 21ε√k<sub>σ</sub> (14ε ved ren tryk), og effektive bredder med k<sub>σ</sub> og ψ efter EN 1993-1-5 tabel 4.2.</li>
     <li>Valsede U-profiler (UPE, UPN): c = b − t<sub>w</sub> − r<sub>1</sub> for flangerne og h − 2t<sub>f</sub> − 2r<sub>1</sub> for kroppen, med t<sub>f</sub> midt på flangen. UPN's hældende flanger er modelleret med en hældning, der er tilpasset, så A, I<sub>y</sub>, I<sub>z</sub> og tyngdepunktet svarer til DIN 1026-1-tabellerne inden for ca. ±3 % (11,5 % for h ≤ 300, 9 % for h > 300; de nominelle 8 % og 5 % giver op til 6 % for stort I<sub>z</sub>). Ineffektive dele klippes til den faktiske flangeform. Valsede U-profiler regnes i øvrigt som svejste C-profiler nedenfor.</li>
+    <li>Opsvejste profiler med forskudte flanger: hver flangeside er en udstående del med sit eget c = fremspring fra kroppens side − √2·a. Flugter flangens kant med kroppen, er der ingen udstående del på den side og kun kantsvejs på den anden. M<sub>y,Ed</sub> regnes om den vandrette akse gennem tyngdepunktet (σ = N/A + M·(z − z<sub>c</sub>)/I<sub>y</sub>), dvs. som om profilet er fastholdt sideværts. Deviationsmomentet I<sub>yz</sub>, hovedaksernes drejning og den vandrette flytning af tyngdepunktet ved A<sub>eff</sub> vises, men skæv bøjning og tillægsmoment om z er ikke medtaget. Klasse 1–2 med eksakt plastisk spændingsblok med vandret nullinje. M<sub>z,Ed</sub> regnes ikke.</li>
     <li>Svejste C-profiler: flangerne er udstående dele med c = b − t<sub>w</sub> − √2·a, og kroppen er en indre del med c = h − 2t<sub>f</sub> − 2√2·a. Den ineffektive del af en flange ligger ved den frie kant. Ved klasse 4 og tryk flytter tyngdepunktet både lodret (e<sub>N</sub>) og vandret ind mod kroppen (e<sub>N,y</sub>). Tillægsmomentet ΔM<sub>z</sub> = N<sub>Ed</sub>·|e<sub>N,y</sub>| giver altid tryk i flangespidserne. Det lægges sammen med M<sub>z,Ed</sub> med fortegn, og summen tages med i (6.44) med W<sub>eff,z</sub> fra det effektive tværsnit ved ren bøjning om z i summens retning (k<sub>σ</sub> og ψ efter EN 1993-1-5 tabel 4.2, mindste værdi af de to yderfibre). Med den valgfri regel bruges i stedet W<sub>z</sub> fra det effektive tværsnit ved ren tryk, hvis det er mindre. N<sub>Ed</sub> antages at virke i bruttotværsnittets tyngdepunkt. Vridning og forskydningscentrets placering er ikke medtaget, og W<sub>eff,y</sub> regnes uden hensyn til, at det effektive tværsnit ved bøjning ikke er symmetrisk.</li>
     <li>c-mål efter tabel 5.2. Valsede profiler: fradrag for rodradius r. Svejste profiler: fradrag √2·a for kantsvejs. RHS: c = h − 3t og b − 3t (konservativt).</li>
     <li>Kun dele i klasse 4 reduceres. A<sub>eff</sub> bestemmes ved ren tryk og W<sub>eff</sub> ved ren bøjning, jf. EN 1993-1-5, 4.3(3)–(4). ρ for indre dele bruger grænsen λ̄<sub>p</sub> ≤ 0,5 + √(0,085 − 0,055ψ).</li>
@@ -2545,6 +2638,12 @@ $('frm').addEventListener('input', e => { if (!PRESET[e.target.id]) render(); })
 // Tekstfelter er allerede regnet ved 'input'. Ellers tegnes siden om, når feltet mister fokus, og et klik på en knap går tabt
 $('frm').addEventListener('change', e => { if (!PRESET[e.target.id] && e.target.type !== 'text') render(); });
 $('frm').addEventListener('submit', e => e.preventDefault());
+// T-profil → opsvejst tværsnit med bundflange: målene kopieres, og bundflangen starter som en kopi af flangen, centreret
+$('teeToPlate').addEventListener('click', () => {
+  [['t_h', 'w_h'], ['t_tw', 'w_tw'], ['t_b', 'w_bt'], ['t_tf', 'w_tft'], ['t_b', 'w_bb'], ['t_tf', 'w_tfb'], ['t_a', 'w_a']].forEach(([a, b]) => { $(b).value = $(a).value; });
+  $('w_tpos').value = 'c'; $('w_bpos').value = 'c'; $('typ-welded').checked = true; render();
+  $('w_bpos').focus();
+});
 // Udskrift: eftervisningen af den kombinerede klasse kommer med, hvis ingen eftervisning er åben
 let printProof = false;
 window.addEventListener('beforeprint', () => { if (!proof) { proof = 'C'; printProof = true; } render(); });
