@@ -220,3 +220,34 @@ test('reduceret slankhed (5.5.2(9)) og effektiv klasse 2 (6.2.2.4)', () => {
   assert.equal(r.cM.cls, 3); near(r.R.eff2.zp, 345.4, 0.001, 'z_pl'); near(r.R.McRd, 7.4419e6 * 355 / 1.1, 0.001, 'M_c,Rd');
   assert.match(r.I.method, /6\.2\.2\.4/); near(r.I.util, 2000e6 / r.R.McRd, 0.001, 'udnyttelse');
 });
+
+test('opsvejst tværsnit med forskudt bundflange (kant ved kroppen)', () => {
+  // Højt T 1200×10 / 400×20 med bundflange 300×20, hvis venstre kant flugter med kroppens venstre side (e = (300 − 10)/2)
+  const base = { h: 1200, tw: 10, bt: 400, tft: 20, a: 5 };
+  assert.equal(C.buildPlate(base).type, 'tee', 'uden bundflange: almindeligt svejst T');
+  assert.equal(C.buildPlate({ ...base, bb: 300, tfb: 20 }).type, 'welded', 'centreret bundflange: almindeligt svejst I');
+  const sec = C.buildPlate({ ...base, bb: 300, tfb: 20, eb: 145 });
+  assert.equal(sec.type, 'plate');
+  const fb = sec.elements.filter(e => e.side === 'bot');
+  assert.equal(fb.length, 1, 'kun én udstående del i bundflangen');
+  near(fb[0].c, 300 - 10 - 5 * Math.SQRT2, 1e-9, 'c = b − t_w − √2·a'); assert.deepEqual([...fb[0].dirs], [1]);
+  near(sec.bmax, 495, 1e-9, 'samlet bredde 200 + 295');
+  const r = C.run(sec, { ...S355, NEd: 500e3, MEd: 800e6 }), I = C.run(C.buildPlate({ ...base, bb: 300, tfb: 20 }), { ...S355, NEd: 0, MEd: 0 });
+  near(r.G.A, 25600, 1e-9, 'A'); near(r.G.zc, I.G.zc, 1e-9, 'z_c uændret'); near(r.G.Iy, I.G.Iy, 1e-9, 'I_y uændret');
+  // Håndregning med kroppens midte som y = 0: y_c = 6000·145/25600 fra kroppens midte, I_yz = Σ A·(y − y_c)(z − z_c)
+  const yc = 6000 * 145 / 25600, zc = r.G.zc, parts = [[8000, 0, 1190], [6000, 145, 10], [11600, 0, 600]];
+  near(r.G.yc - sec.dims.yw, yc, 1e-9, 'y_c');
+  near(r.G.Iyz, parts.reduce((s, [A, y, z]) => s + A * (y - yc) * (z - zc), 0), 1e-9, 'I_yz');
+  // Ren tryk: kroppen og bundflangens udstående del reduceres; A_eff flytter tyngdepunktet vandret
+  assert.equal(r.cN.cls, 4); assert.ok(Math.abs(r.effN.P.yc - r.G.yc) > 1, 'A_eff flytter tyngdepunktet vandret (e_N,y)');
+  // Spejlvendt bundflange giver samme tal, spejlet
+  const m = C.run(C.buildPlate({ ...base, bb: 300, tfb: 20, eb: -145 }), { ...S355, NEd: 500e3, MEd: 800e6 });
+  near(m.G.Iyz, -r.G.Iyz, 1e-9, 'I_yz spejlet'); near(m.I.util, r.I.util, 1e-9, 'udnyttelse');
+});
+
+test('opsvejst tværsnit: forskudt flange med to forskellige udstående dele', () => {
+  const sec = C.buildPlate({ h: 400, tw: 10, bt: 200, tft: 12, bb: 200, tfb: 12, eb: 50, a: 5 });
+  const fb = Object.fromEntries(sec.elements.filter(e => e.side === 'bot').map(e => [e.id, e.c]));
+  near(fb.fbR, 100 + 50 - 5 - 5 * Math.SQRT2, 1e-9, 'højre c'); near(fb.fbL, 100 - 50 - 5 - 5 * Math.SQRT2, 1e-9, 'venstre c');
+  const ft = sec.elements.find(e => e.id === 'ft'); assert.equal(ft.roots.length, 2, 'centreret overflange: én del med to rødder');
+});
