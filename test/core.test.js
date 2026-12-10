@@ -251,3 +251,43 @@ test('opsvejst tværsnit: forskudt flange med to forskellige udstående dele', (
   near(fb.fbR, 100 + 50 - 5 - 5 * Math.SQRT2, 1e-9, 'højre c'); near(fb.fbL, 100 - 50 - 5 - 5 * Math.SQRT2, 1e-9, 'venstre c');
   const ft = sec.elements.find(e => e.id === 'ft'); assert.equal(ft.roots.length, 2, 'centreret overflange: én del med to rødder');
 });
+
+// L-profiler med momenter. Kontrolværdier fra en uafhængig beregning på et fint net (0,05–0,1 mm) af samme profil
+test('L-profil: momenter, skæv bøjning og (6.44) om hovedakserne', () => {
+  const L = C.buildAngle({ h: 200, b: 100, t: 10, r1: 15, r2: 7.5 }), fyd = 355 / 1.1;
+  // Ren tryk: A_eff fra b̄ = h, W_eff,u fra ren bøjning om u (tryk i spidsen af det lange ben, ψ ≈ −0,30)
+  let R = C.run(L, { ...S355, NEd: 69190 });
+  let T = R.I.terms;
+  near(T.Aeff, 2236, 0.002, 'A_eff'); near(T.WU, 79611, 0.003, 'W_eff,u'); near(T.WV, 22352, 0.003, 'W_v');
+  near(T.dMu, 69190 * 29.50, 0.003, 'ΔM_u = N·e_N,v');
+  near(R.I.util, 69190 / (T.Aeff * fyd) + T.dMu / (T.WU * fyd) + T.dMv / (T.WV * fyd), 1e-9, '(6.44)');
+  // Valgfri regel: W fra A_eff-tværsnittet
+  R = C.run(L, { ...S355, NEd: 69190, wzN: true });
+  near(R.I.terms.WU, 39077, 0.003, 'W_u på A_eff-tværsnittet'); near(R.I.terms.WV, 20266, 0.003, 'W_v på A_eff-tværsnittet');
+  assert.ok(R.I.util > 0.2035, 'den valgfri regel må ikke give lavere udnyttelse');
+  // M_z,Ed = 3 kNm om z: M_u = −3·sin θ, M_v = 3·cos θ (θ = 14,75°)
+  R = C.run(L, { ...S355, NEd: 69190, MEd: 0, MzEd: 3e6 });
+  const th = R.G.thU; near(th * 180 / Math.PI, 14.753, 0.001, 'θ');
+  near(R.ang.Mu, -3e6 * Math.sin(th), 1e-9, 'M_u'); near(R.ang.Mv, 3e6 * Math.cos(th), 1e-9, 'M_v');
+  near(R.I.terms.tV * fyd, (3e6 * Math.cos(th) + R.I.terms.dMv) / 22352, 0.003, 'σ fra M_v');
+  // Samme last angivet om u og v giver samme resultat
+  const R2 = C.run(L, { ...S355, NEd: 69190, MEd: R.ang.Mu, MzEd: R.ang.Mv, angAx: 'uv' });
+  near(R2.I.util, R.I.util, 1e-9, 'u/v = y/z');
+  assert.equal(C.combinedClass(L, { ...S355, NEd: 69190, MEd: R.ang.Mu, MzEd: R.ang.Mv, angAx: 'uv' }), R.cC.cls);
+  // Uden moment: samme klasse som før (benene som ensartet trykkede udstående dele)
+  assert.equal(C.run(L, { ...S355, NEd: 69190, MEd: 1e-3 }).cC.cls, 4);
+});
+
+test('L-profil: klasse 1–2 plastisk og klasse 3 elastisk ved skæv bøjning', () => {
+  // L 100×100×10, M_u = 3 kNm, N = 0: nullinjen ligger i symmetriaksen u, W_pl,u = Σ|v|·dA = 62 962 mm³
+  let R = C.run(C.buildAngle({ h: 100, b: 100, t: 10, r1: 12, r2: 6 }), { ...S355, NEd: 0, MEd: 3e6, MzEd: 0, angAx: 'uv' });
+  assert.ok(R.cC.cls <= 2);
+  near(Math.hypot(R.I.terms.MRy, R.I.terms.MRz), 62962 * 355 / 1.1, 0.002, 'M_pl,u');
+  // L 150×90×10, M_y = 5 kNm, N = 0: klasse 3, største spænding σ = M_u·v/I_u + M_v·u/I_v = 119,0 MPa
+  R = C.run(C.buildAngle({ h: 150, b: 90, t: 10, r1: 12, r2: 6 }), { ...S355, NEd: 0, MEd: 5e6, MzEd: 0 });
+  assert.equal(R.cC.cls, 3);
+  near(R.I.terms.smax, 118.98, 0.002, 'σ_max');
+  // Moment alene med træk i benene: ingen dele i tryk ⇒ ingen effektiv bredde
+  R = C.run(C.buildAngle({ h: 200, b: 100, t: 10, r1: 15, r2: 7.5 }), { ...S355, NEd: -1e5, MEd: 0, MzEd: 0 });
+  near(R.I.util, 1e5 / (R.G.A * 355 / 1.1), 1e-9, 'træk');
+});
